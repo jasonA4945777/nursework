@@ -1005,6 +1005,15 @@ function errorDetails(e){
 
 // ── Firebase ──
 function isRealOff(entry){ return !SPECIAL_OFF_NOTE_RE.test(entry?.note||''); }
+// 舊資料修正：上課/支援/公假等在已滿 4 天後登記時，曾被誤存成彈性預假（note 空、原因放在 flexReason），
+// 導致排班把它當成預假 OFF。讀取時把這類原因移回 note，讓它被當成特殊勤務（算上班、顯示 O2/IDS）。
+function normalizeSpecialEntry(entry){
+  if(entry&&!entry.travelRangeId&&!String(entry.note||'').trim()&&SPECIAL_OFF_NOTE_RE.test(entry.flexReason||'')){
+    entry.note=String(entry.flexReason).trim();
+    entry.flexReason='';
+  }
+  return entry;
+}
 function getRealOffDays(days){ return (days||[]).filter(isRealOff); }
 function sortBySubmittedOrder(days){
   return [...days].sort((a,b)=>{
@@ -1073,7 +1082,7 @@ function normalizeTravelRanges(ranges,y,m,name=''){
 }
 function expandTravelOffDays(request,y,m,name=''){
   const ranges=normalizeTravelRanges(request?.travelRanges,y,m,name||request?.name||'');
-  const days=(Array.isArray(request?.offDays)?request.offDays:[]).map(entry=>({...entry}));
+  const days=(Array.isArray(request?.offDays)?request.offDays:[]).map(entry=>normalizeSpecialEntry({...entry}));
   ranges.forEach(range=>{
     for(let day=range.startDay;day<=range.endDay;day++){
       const index=days.findIndex(entry=>Number(entry.day)===day);
@@ -1944,12 +1953,16 @@ window.saveNote=async()=>{
     return;
   }
   const isNew=!myDays.find(x=>x.day===d);
-  const willBeFlex=isNew?getRealOffDays(myDays).length>=OFF_MAX:getExcessDaySet(myDays).has(d);
+  // 上課/支援/公假等特殊勤務不是預假，不佔 4 天名額，也不能存成彈性預假
+  const isSpecial=SPECIAL_OFF_NOTE_RE.test(note);
+  const existingEntry=myDays.find(x=>x.day===d);
+  const becomesRealOff=isNew||!isRealOff(existingEntry); // 新增，或原本是特殊勤務改成一般預假 → 都要排在現有預假之後
+  const willBeFlex=isSpecial?false:becomesRealOff?getRealOffDays(myDays).length>=OFF_MAX:getExcessDaySet(myDays).has(d);
   if(willBeFlex&&!note){
     toast('彈性預假必須填寫原因','error');
     return;
   }
-  if(isNew){
+  if(isNew&&!isSpecial){
     try{
       const all=await fbLoadAll(y,m);
       const sameShift=STAFF.filter(s=>s.shift===me.shift&&s.name!==me.name);
@@ -1971,11 +1984,11 @@ window.saveNote=async()=>{
     : {day:d,note,submittedAt:now});
   loader(true);
   try{
-    await fbSaveWithDailyLimit(me.name,y,m,myDays,isNew?[d]:[]); closeModal(); loader(false);
+    await fbSaveWithDailyLimit(me.name,y,m,myDays,isNew&&!isSpecial?[d]:[]); closeModal(); loader(false);
     const msg=document.getElementById('savedMsg'); msg.classList.add('show'); setTimeout(()=>msg.classList.remove('show'),3000);
     try{await refreshMyDailyLimitNotices(y,m);}catch(_){ }
     renderCal(y,m);
-    toast(willBeFlex?'彈性預假已儲存，將視人力安排':'已儲存 ✓','success');
+    toast(isSpecial?`已登記「${note}」（算上班，不佔預假名額）✓`:willBeFlex?'彈性預假已儲存，將視人力安排':'已儲存 ✓','success');
   }catch(e){
     myDays=previousDays;
     loader(false);
