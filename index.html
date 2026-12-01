@@ -858,7 +858,8 @@ function dailyOffMax(y){ return DAILY_OFF_MAX_BY_YEAR[Number(y)]??DAILY_OFF_MAX;
 const TRAVEL_OVERLAP_DAYS = 4;
 const TRAVEL_OVERLAP_MAX = 2;
 const TRAVEL_DAILY_MAX = 3; // 同一天最多可同時出國的人數
-const SPECIAL_OFF_NOTE_RE = /上課|支援|公假|出勤|IDS|02/i;
+// 備註含這些字視為特殊勤務（算上班、不佔預假名額）。「上課」已改為算預假（人力吃緊），不列在這裡。
+const SPECIAL_OFF_NOTE_RE = /支援|公假|出勤|IDS|02/i;
 const MIN_STAFF = { D:6, E:4, N:3 };
 const MIN_STAFF_TOTAL = MIN_STAFF.D + MIN_STAFF.E + MIN_STAFF.N;
 // 班別值統一正規化：STAFF/舊資料常見的字串 'EN' 代表「彈性 E+N」，必須轉成陣列 ['E','N']
@@ -1005,7 +1006,7 @@ function errorDetails(e){
 
 // ── Firebase ──
 function isRealOff(entry){ return !SPECIAL_OFF_NOTE_RE.test(entry?.note||''); }
-// 舊資料修正：上課/支援/公假等在已滿 4 天後登記時，曾被誤存成彈性預假（note 空、原因放在 flexReason），
+// 舊資料修正：支援/公假等在已滿 4 天後登記時，曾被誤存成彈性預假（note 空、原因放在 flexReason），
 // 導致排班把它當成預假 OFF。讀取時把這類原因移回 note，讓它被當成特殊勤務（算上班、顯示 O2/IDS）。
 function normalizeSpecialEntry(entry){
   if(entry&&!entry.travelRangeId&&!String(entry.note||'').trim()&&SPECIAL_OFF_NOTE_RE.test(entry.flexReason||'')){
@@ -1953,7 +1954,7 @@ window.saveNote=async()=>{
     return;
   }
   const isNew=!myDays.find(x=>x.day===d);
-  // 上課/支援/公假等特殊勤務不是預假，不佔 4 天名額，也不能存成彈性預假
+  // 支援/公假等特殊勤務不是預假，不佔 4 天名額，也不能存成彈性預假
   const isSpecial=SPECIAL_OFF_NOTE_RE.test(note);
   const existingEntry=myDays.find(x=>x.day===d);
   const becomesRealOff=isNew||!isRealOff(existingEntry); // 新增，或原本是特殊勤務改成一般預假 → 都要排在現有預假之後
@@ -3341,10 +3342,10 @@ function renderSchedTable(y,m,days,sched,all,hmap,pubShifts={},prevStreaks={},pr
       const allOffs=all[s.name]||[];
       const flexReqSet=getExcessDaySet(allOffs);
       const travelReqSet=new Set(allOffs.filter(o=>o.travelRangeId).map(o=>o.day));
-      const req=allOffs.filter(o=>!/上課|支援|公假|出勤/.test(o.note||'')&&!/02/.test(o.note||'')&&!/IDS|ids/.test(o.note||'')&&!flexReqSet.has(o.day)).map(o=>o.day);
+      const req=allOffs.filter(o=>!/支援|公假|出勤/.test(o.note||'')&&!/02/.test(o.note||'')&&!/IDS|ids/.test(o.note||'')&&!flexReqSet.has(o.day)).map(o=>o.day);
       const o2Days=new Set(allOffs.filter(o=>/02/.test(o.note||'')).map(o=>o.day));
       const idsDays=new Set(allOffs.filter(o=>/IDS|ids/.test(o.note||'')).map(o=>o.day));
-      const pubOffDays=new Set(allOffs.filter(o=>/上課|支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
+      const pubOffDays=new Set(allOffs.filter(o=>/支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
       // 從特殊規則補入 IDS/O2 天（特殊規則方式設定的）
       specialRules.forEach(r=>{
         if(!r.name||r.name!==s.name||!r.day) return;
@@ -3815,7 +3816,7 @@ window.exportScheduleExcel = async function(){
       const allOffs=all[s.name]||[];
       const o2Days=new Set(allOffs.filter(o=>/02/.test(o.note||'')).map(o=>o.day));
       const idsDays=new Set(allOffs.filter(o=>/IDS|ids/.test(o.note||'')).map(o=>o.day));
-      const pubOffDays=new Set(allOffs.filter(o=>/上課|支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
+      const pubOffDays=new Set(allOffs.filter(o=>/支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
       specialRules.forEach(rule=>{
         if(!rule.name||rule.name!==s.name||!rule.day) return;
         const rd=Number(rule.day)-1;
@@ -4046,7 +4047,7 @@ window.exportScheduleExcel = async function(){
       const otherByDay={};
       (all[s.name]||[]).filter(o=>!isRealOff(o)).forEach(o=>{
         const note=String(o.note||'');
-        otherByDay[o.day]=/IDS|ids/.test(note)?'IDS':/02|上課|支援|公假|出勤/.test(note)?'O2':(note.slice(0,2)||'');
+        otherByDay[o.day]=/IDS|ids/.test(note)?'IDS':/02|支援|公假|出勤/.test(note)?'O2':(note.slice(0,2)||'');
       });
 
       const nameCell=lws.getCell(lRow,1);
@@ -4112,7 +4113,7 @@ window.exportScheduleExcel = async function(){
 
   lRow+=2;
   const lLegend=lws.getCell(lRow,1);
-  lLegend.value='圖例：黃色 OFF＝必要預假　橘色 OFF＝彈性預假（排得出來才放）　粉紅＝IDS / O2（上課、支援、公假等）；D/E/N 低於最低人數或 OFF 達每日上限會顯示紅字';
+  lLegend.value='圖例：黃色 OFF＝必要預假　橘色 OFF＝彈性預假（排得出來才放）　粉紅＝IDS / O2（支援、公假等）；D/E/N 低於最低人數或 OFF 達每日上限會顯示紅字';
   lLegend.font=font(9,true,'334155');
   lLegend.alignment=align('left');
   lws.mergeCells(lRow,1,lRow,dIM+3);
