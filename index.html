@@ -858,6 +858,20 @@ function dailyOffMax(y){ return DAILY_OFF_MAX_BY_YEAR[Number(y)]??DAILY_OFF_MAX;
 const TRAVEL_OVERLAP_DAYS = 4;
 const TRAVEL_OVERLAP_MAX = 2;
 const TRAVEL_DAILY_MAX = 3; // 同一天最多可同時出國的人數
+// 管理者鎖定的預假日期（這些日子同仁不能自行預假／出國預假，由管理者自己排）
+// key：`年-月`；from/to：日期（含頭尾）
+const ADMIN_LOCKED_DAYS = {
+  '2027-2': { from:1, to:15, reason:'春節期間由管理者排班' },
+};
+// d0：0-indexed 日期；鎖定時回傳原因，否則 null
+function adminLockedReason(y,m,d0){
+  const r=ADMIN_LOCKED_DAYS[`${Number(y)}-${Number(m)}`];
+  return r&&d0+1>=r.from&&d0+1<=r.to?r.reason:null;
+}
+function adminLockedMessage(y,m,d0){
+  const r=ADMIN_LOCKED_DAYS[`${Number(y)}-${Number(m)}`];
+  return `${m}/${r.from}～${m}/${r.to} 不開放預假（${r.reason}），${m}/${d0+1} 無法登記`;
+}
 // 備註含這些字視為特殊勤務（算上班、不佔預假名額）。「上課」已改為算預假（人力吃緊），不列在這裡。
 const SPECIAL_OFF_NOTE_RE = /支援|公假|出勤|IDS|02/i;
 const MIN_STAFF = { D:6, E:4, N:3 };
@@ -1304,6 +1318,9 @@ function getTravelCandidate(y,m){
   if(!start||!end) return null;
   if(start.year!==y||end.year!==y||start.month!==m||end.month!==m) return {error:'出國區間目前需在同一個月份內'};
   if(end.day<start.day) return {error:'回程日不能早於出發日'};
+  for(let d=start.day-1;d<=end.day-1;d++){
+    if(adminLockedReason(y,m,d)) return {error:adminLockedMessage(y,m,d)};
+  }
   return {name:me?.name||'',year:y,month:m,startDay:start.day-1,endDay:end.day-1};
 }
 window.previewTravelRange=function(){
@@ -1861,6 +1878,8 @@ async function renderCal(y,m){
     const travelNames=travelNamesForDay(d);
     const dailyConflict=myDailyLimitConflicts.get(d);
     const fullApplicants=monthDailyFull.get(d);
+    const adminLock=adminLockedReason(y,m,d);
+    const isAdminLocked=!entry&&!!adminLock; // 管理者鎖定的日期（已選的舊資料仍可點開移除）
     const isFullLocked=!entry&&!!fullApplicants; // 已達每日上限且非本人已選，鎖定不可再選
     let cls='cal-day';
     if(we) cls+=' we';
@@ -1870,7 +1889,7 @@ async function renderCal(y,m){
     if(entry?.note) cls+=' has-note';
     if(travelNames.length) cls+=' travel-busy';
     if(dailyConflict) cls+=' daily-overflow';
-    if(isFullLocked) cls+=' full-locked';
+    if(isFullLocked||isAdminLocked) cls+=' full-locked';
     let flexMark='';
     if(entry&&excessDays.has(d)){
       cls+=' flex-off';
@@ -1880,13 +1899,17 @@ async function renderCal(y,m){
     el.className=cls;
     const travelMark=travelNames.length?`<span class="travel-day-badge">✈ ${escapeHtml(travelNames.join('、'))}</span>`:'';
     const overflowMark=dailyConflict?'<span class="daily-overflow-mark">需改期</span>':'';
-    const fullMark=isFullLocked?'<span class="full-locked-mark">已額滿</span>':'';
+    const fullMark=isAdminLocked?'<span class="full-locked-mark">不開放</span>':isFullLocked?'<span class="full-locked-mark">已額滿</span>':'';
     el.innerHTML=`<span class="day-num">${d+1}</span>${hname?`<span class="day-hname ${isHoliday?'h':isMakeup?'mk':''}">${hname}</span>`:''}${flexMark}${overflowMark}${fullMark}${travelMark}`;
     const reason=excessDays.has(d)?getFlexReason(entry):entry?.note||'';
     el.title=hname+(reason?` · ${reason}`:'')+(travelNames.length?`${hname||reason?' · ':''}出國：${travelNames.join('、')}`:'')+(dailyConflict?` · 超過每日 ${dailyOffMax(y)} 人上限，請改期`:'')+(isFullLocked?` · 已額滿（${fullApplicants.map(item=>item.name).join('、')}），無法再選`:'');
     el.addEventListener('click',()=>{
       if(isLeaveLocked(y,m)){
         toast(getLeaveLockedMessage(y,m),'error');
+        return;
+      }
+      if(isAdminLocked){
+        toast(adminLockedMessage(y,m,d),'error');
         return;
       }
       if(isFullLocked){
@@ -1954,6 +1977,10 @@ window.saveNote=async()=>{
     return;
   }
   const isNew=!myDays.find(x=>x.day===d);
+  if(adminLockedReason(y,m,d)){
+    toast(adminLockedMessage(y,m,d),'error');
+    return;
+  }
   // 支援/公假等特殊勤務不是預假，不佔 4 天名額，也不能存成彈性預假
   const isSpecial=SPECIAL_OFF_NOTE_RE.test(note);
   const existingEntry=myDays.find(x=>x.day===d);
