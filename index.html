@@ -617,7 +617,7 @@ thead th.col-prev{background:#f8f9ff;font-size:9px;color:var(--text2);position:s
     <!-- 所有申請 -->
     <div class="page" id="pageAllReq">
       <div class="filter-row">
-        <select id="fYear" onchange="renderAllReq()"><option value="2024">2024年</option><option value="2025">2025年</option><option value="2026">2026年</option></select>
+        <select id="fYear" onchange="renderAllReq()"><option value="2024">2024年</option><option value="2025">2025年</option><option value="2026">2026年</option><option value="2027">2027年</option></select>
         <select id="fMonth" onchange="renderAllReq()">
           <option value="1">1月</option><option value="2">2月</option><option value="3">3月</option><option value="4">4月</option><option value="5">5月</option><option value="6">6月</option><option value="7">7月</option><option value="8">8月</option><option value="9">9月</option><option value="10">10月</option><option value="11">11月</option><option value="12">12月</option>
         </select>
@@ -858,7 +858,22 @@ function dailyOffMax(y){ return DAILY_OFF_MAX_BY_YEAR[Number(y)]??DAILY_OFF_MAX;
 const TRAVEL_OVERLAP_DAYS = 4;
 const TRAVEL_OVERLAP_MAX = 2;
 const TRAVEL_DAILY_MAX = 3; // 同一天最多可同時出國的人數
-const SPECIAL_OFF_NOTE_RE = /上課|支援|公假|出勤|IDS|02/i;
+// 管理者鎖定的預假日期（這些日子同仁不能自行預假／出國預假，由管理者自己排）
+// key：`年-月`；from/to：日期（含頭尾）
+const ADMIN_LOCKED_DAYS = {
+  '2027-2': { from:1, to:15, reason:'春節期間由管理者排班' },
+};
+// d0：0-indexed 日期；鎖定時回傳原因，否則 null
+function adminLockedReason(y,m,d0){
+  const r=ADMIN_LOCKED_DAYS[`${Number(y)}-${Number(m)}`];
+  return r&&d0+1>=r.from&&d0+1<=r.to?r.reason:null;
+}
+function adminLockedMessage(y,m,d0){
+  const r=ADMIN_LOCKED_DAYS[`${Number(y)}-${Number(m)}`];
+  return `${m}/${r.from}～${m}/${r.to} 不開放預假（${r.reason}），${m}/${d0+1} 無法登記`;
+}
+// 備註含這些字視為特殊勤務（算上班、不佔預假名額）。「上課」已改為算預假（人力吃緊），不列在這裡。
+const SPECIAL_OFF_NOTE_RE = /支援|公假|出勤|IDS|02/i;
 const MIN_STAFF = { D:6, E:4, N:3 };
 const MIN_STAFF_TOTAL = MIN_STAFF.D + MIN_STAFF.E + MIN_STAFF.N;
 // 班別值統一正規化：STAFF/舊資料常見的字串 'EN' 代表「彈性 E+N」，必須轉成陣列 ['E','N']
@@ -944,9 +959,10 @@ function updateLeaveDeadlineNotice(){
   }
 }
 
-// 2026年各月假日中線位置（假日對半分，中線畫在此日之後）
-// 資料來源：中山醫學大學附設醫院115年行事曆
-const HOLIDAY_MIDLINE = {
+// 各年各月假日中線位置（假日對半分，中線畫在此日之後）
+// 資料來源：中山醫學大學附設醫院 115年、116年行事曆
+const HOLIDAY_MIDLINE_BY_YEAR = {};
+HOLIDAY_MIDLINE_BY_YEAR[2026] = {
   1: 11,  // 10天假日，前5|後5，11日~17日間
   2: 16,  // 13天假日，前6|後7，16日~17日間
   3: 14,  // 9天假日，前4|後5，14日~15日間
@@ -960,6 +976,21 @@ const HOLIDAY_MIDLINE = {
   11: 14, // 9天假日，前4|後5，14日~15日間
   12: 13, // 9天假日，前4|後5，13日~19日間
 };
+HOLIDAY_MIDLINE_BY_YEAR[2027] = {
+  1: 10,  // 11天假日，前5|後6，10日~16日間
+  2: 9,   // 13天假日，前6|後7，9日~10日間
+  3: 13,  // 9天假日，前4|後5，13日~14日間
+  4: 10,  // 11天假日，前5|後6，10日~11日間
+  5: 15,  // 10天假日，前5|後5，15日~16日間
+  6: 12,  // 9天假日，前4|後5，12日~13日間
+  7: 11,  // 9天假日，前4|後5，11日~17日間
+  8: 14,  // 9天假日，前4|後5，14日~15日間
+  9: 15,  // 10天假日，前5|後5，15日~18日間
+  10: 16, // 12天假日，前6|後6，16日~17日間
+  11: 14, // 8天假日，前4|後4，14日~20日間
+  12: 18, // 10天假日，前5|後5，18日~19日間
+};
+function holidayMidline(y,m){ return (HOLIDAY_MIDLINE_BY_YEAR[y]||{})[m]; }
 const WD = ['日','一','二','三','四','五','六'];
 const DEFAULT_STAFF = [
   {name:'沈佳安',shift:'D'},{name:'黃心怡',shift:'D'},{name:'熊子萱',shift:'D'},
@@ -989,6 +1020,15 @@ function errorDetails(e){
 
 // ── Firebase ──
 function isRealOff(entry){ return !SPECIAL_OFF_NOTE_RE.test(entry?.note||''); }
+// 舊資料修正：支援/公假等在已滿 4 天後登記時，曾被誤存成彈性預假（note 空、原因放在 flexReason），
+// 導致排班把它當成預假 OFF。讀取時把這類原因移回 note，讓它被當成特殊勤務（算上班、顯示 O2/IDS）。
+function normalizeSpecialEntry(entry){
+  if(entry&&!entry.travelRangeId&&!String(entry.note||'').trim()&&SPECIAL_OFF_NOTE_RE.test(entry.flexReason||'')){
+    entry.note=String(entry.flexReason).trim();
+    entry.flexReason='';
+  }
+  return entry;
+}
 function getRealOffDays(days){ return (days||[]).filter(isRealOff); }
 function sortBySubmittedOrder(days){
   return [...days].sort((a,b)=>{
@@ -1057,7 +1097,7 @@ function normalizeTravelRanges(ranges,y,m,name=''){
 }
 function expandTravelOffDays(request,y,m,name=''){
   const ranges=normalizeTravelRanges(request?.travelRanges,y,m,name||request?.name||'');
-  const days=(Array.isArray(request?.offDays)?request.offDays:[]).map(entry=>({...entry}));
+  const days=(Array.isArray(request?.offDays)?request.offDays:[]).map(entry=>normalizeSpecialEntry({...entry}));
   ranges.forEach(range=>{
     for(let day=range.startDay;day<=range.endDay;day++){
       const index=days.findIndex(entry=>Number(entry.day)===day);
@@ -1278,6 +1318,9 @@ function getTravelCandidate(y,m){
   if(!start||!end) return null;
   if(start.year!==y||end.year!==y||start.month!==m||end.month!==m) return {error:'出國區間目前需在同一個月份內'};
   if(end.day<start.day) return {error:'回程日不能早於出發日'};
+  for(let d=start.day-1;d<=end.day-1;d++){
+    if(adminLockedReason(y,m,d)) return {error:adminLockedMessage(y,m,d)};
+  }
   return {name:me?.name||'',year:y,month:m,startDay:start.day-1,endDay:end.day-1};
 }
 window.previewTravelRange=function(){
@@ -1369,7 +1412,48 @@ function getBuiltinHolidays(year) {
     { m:'02', d:'20', name:'補班' }, // 2/20 補班（已含在春節內，視情況）
   ];
 
-  if(year === 2026) {
+  // 2027年（民國116年）中山醫學大學附設醫院行事曆（紅字日中非週末者＋落在週末的國定假日）
+  const holidays2027 = [
+    // 1月
+    { m:'01', d:'01', name:'元旦開國紀念日' },
+    // 2月 春節連假
+    { m:'02', d:'04', name:'小年夜' },
+    { m:'02', d:'05', name:'農曆除夕' },
+    { m:'02', d:'06', name:'春節初一' },
+    { m:'02', d:'07', name:'春節初二' },
+    { m:'02', d:'08', name:'春節初三' },
+    { m:'02', d:'09', name:'春節補假' },
+    { m:'02', d:'10', name:'春節補假' },
+    { m:'02', d:'28', name:'和平紀念日' },
+    // 3月
+    { m:'03', d:'01', name:'和平紀念日補假' },
+    // 4月 兒童節+清明
+    { m:'04', d:'04', name:'兒童節' },
+    { m:'04', d:'05', name:'清明節' },
+    { m:'04', d:'06', name:'兒童節補假' },
+    { m:'04', d:'30', name:'勞動節補假' },
+    // 5月
+    { m:'05', d:'01', name:'勞動節' },
+    // 6月 端午節
+    { m:'06', d:'09', name:'端午節' },
+    // 9月 中秋節+教師節
+    { m:'09', d:'15', name:'中秋節' },
+    { m:'09', d:'28', name:'教師節' },
+    // 10月 國慶+台灣光復節
+    { m:'10', d:'10', name:'國慶日' },
+    { m:'10', d:'11', name:'國慶日補假' },
+    { m:'10', d:'25', name:'台灣光復節' },
+    // 12月
+    { m:'12', d:'24', name:'行憲紀念日補假' },
+    { m:'12', d:'25', name:'行憲紀念日' },
+    { m:'12', d:'31', name:'元旦補假' },
+  ];
+
+  if(year === 2027) {
+    holidays2027.forEach(h => {
+      map[`${year}-${h.m}-${h.d}`] = { name: h.name, isHoliday: true, isMakeup: false };
+    });
+  } else if(year === 2026) {
     holidays2026.forEach(h => {
       map[`${year}-${h.m}-${h.d}`] = { name: h.name, isHoliday: true, isMakeup: false };
     });
@@ -1794,6 +1878,8 @@ async function renderCal(y,m){
     const travelNames=travelNamesForDay(d);
     const dailyConflict=myDailyLimitConflicts.get(d);
     const fullApplicants=monthDailyFull.get(d);
+    const adminLock=adminLockedReason(y,m,d);
+    const isAdminLocked=!entry&&!!adminLock; // 管理者鎖定的日期（已選的舊資料仍可點開移除）
     const isFullLocked=!entry&&!!fullApplicants; // 已達每日上限且非本人已選，鎖定不可再選
     let cls='cal-day';
     if(we) cls+=' we';
@@ -1803,7 +1889,7 @@ async function renderCal(y,m){
     if(entry?.note) cls+=' has-note';
     if(travelNames.length) cls+=' travel-busy';
     if(dailyConflict) cls+=' daily-overflow';
-    if(isFullLocked) cls+=' full-locked';
+    if(isFullLocked||isAdminLocked) cls+=' full-locked';
     let flexMark='';
     if(entry&&excessDays.has(d)){
       cls+=' flex-off';
@@ -1813,13 +1899,17 @@ async function renderCal(y,m){
     el.className=cls;
     const travelMark=travelNames.length?`<span class="travel-day-badge">✈ ${escapeHtml(travelNames.join('、'))}</span>`:'';
     const overflowMark=dailyConflict?'<span class="daily-overflow-mark">需改期</span>':'';
-    const fullMark=isFullLocked?'<span class="full-locked-mark">已額滿</span>':'';
+    const fullMark=isAdminLocked?'<span class="full-locked-mark">不開放</span>':isFullLocked?'<span class="full-locked-mark">已額滿</span>':'';
     el.innerHTML=`<span class="day-num">${d+1}</span>${hname?`<span class="day-hname ${isHoliday?'h':isMakeup?'mk':''}">${hname}</span>`:''}${flexMark}${overflowMark}${fullMark}${travelMark}`;
     const reason=excessDays.has(d)?getFlexReason(entry):entry?.note||'';
     el.title=hname+(reason?` · ${reason}`:'')+(travelNames.length?`${hname||reason?' · ':''}出國：${travelNames.join('、')}`:'')+(dailyConflict?` · 超過每日 ${dailyOffMax(y)} 人上限，請改期`:'')+(isFullLocked?` · 已額滿（${fullApplicants.map(item=>item.name).join('、')}），無法再選`:'');
     el.addEventListener('click',()=>{
       if(isLeaveLocked(y,m)){
         toast(getLeaveLockedMessage(y,m),'error');
+        return;
+      }
+      if(isAdminLocked){
+        toast(adminLockedMessage(y,m,d),'error');
         return;
       }
       if(isFullLocked){
@@ -1887,12 +1977,20 @@ window.saveNote=async()=>{
     return;
   }
   const isNew=!myDays.find(x=>x.day===d);
-  const willBeFlex=isNew?getRealOffDays(myDays).length>=OFF_MAX:getExcessDaySet(myDays).has(d);
+  if(adminLockedReason(y,m,d)){
+    toast(adminLockedMessage(y,m,d),'error');
+    return;
+  }
+  // 支援/公假等特殊勤務不是預假，不佔 4 天名額，也不能存成彈性預假
+  const isSpecial=SPECIAL_OFF_NOTE_RE.test(note);
+  const existingEntry=myDays.find(x=>x.day===d);
+  const becomesRealOff=isNew||!isRealOff(existingEntry); // 新增，或原本是特殊勤務改成一般預假 → 都要排在現有預假之後
+  const willBeFlex=isSpecial?false:becomesRealOff?getRealOffDays(myDays).length>=OFF_MAX:getExcessDaySet(myDays).has(d);
   if(willBeFlex&&!note){
     toast('彈性預假必須填寫原因','error');
     return;
   }
-  if(isNew){
+  if(isNew&&!isSpecial){
     try{
       const all=await fbLoadAll(y,m);
       const sameShift=STAFF.filter(s=>s.shift===me.shift&&s.name!==me.name);
@@ -1914,11 +2012,11 @@ window.saveNote=async()=>{
     : {day:d,note,submittedAt:now});
   loader(true);
   try{
-    await fbSaveWithDailyLimit(me.name,y,m,myDays,isNew?[d]:[]); closeModal(); loader(false);
+    await fbSaveWithDailyLimit(me.name,y,m,myDays,isNew&&!isSpecial?[d]:[]); closeModal(); loader(false);
     const msg=document.getElementById('savedMsg'); msg.classList.add('show'); setTimeout(()=>msg.classList.remove('show'),3000);
     try{await refreshMyDailyLimitNotices(y,m);}catch(_){ }
     renderCal(y,m);
-    toast(willBeFlex?'彈性預假已儲存，將視人力安排':'已儲存 ✓','success');
+    toast(isSpecial?`已登記「${note}」（算上班，不佔預假名額）✓`:willBeFlex?'彈性預假已儲存，將視人力安排':'已儲存 ✓','success');
   }catch(e){
     myDays=previousDays;
     loader(false);
@@ -3242,7 +3340,7 @@ function renderSchedTable(y,m,days,sched,all,hmap,pubShifts={},prevStreaks={},pr
     let thCls=we?'we':'';
     if(hinfo?.isHoliday) thCls='hday';
     else if(hinfo?.isMakeup) thCls='mkday';
-    const isMidline=HOLIDAY_MIDLINE[m]&&(d+1)===HOLIDAY_MIDLINE[m];
+    const isMidline=holidayMidline(y,m)&&(d+1)===holidayMidline(y,m);
     const hmark=hinfo?.isHoliday?'🎌':hinfo?.isMakeup?'🔧':'';
     hr+=`<th class="${thCls}${isMidline?' midline-col':''}" style="${isMidline?'box-shadow:inset -3px 0 0 #ef4444':''}" title="${hinfo?.name||''}">${d+1}${hmark}<br><span style="font-size:9px;font-weight:400">${wd}</span></th>`;
   }
@@ -3258,7 +3356,7 @@ function renderSchedTable(y,m,days,sched,all,hmap,pubShifts={},prevStreaks={},pr
     }); if(!gs.length) return;
     const gr=document.createElement('tr'); gr.className='grp-row';
     // 群組標題列也加中線
-    const midCol=HOLIDAY_MIDLINE[m];
+    const midCol=holidayMidline(y,m);
     let grpHtml=`<td class="col-name" colspan="2">${g.l}</td>`;
     for(let dc=0;dc<days;dc++){
       const isMidGrp=midCol&&(dc+1)===midCol;
@@ -3271,10 +3369,10 @@ function renderSchedTable(y,m,days,sched,all,hmap,pubShifts={},prevStreaks={},pr
       const allOffs=all[s.name]||[];
       const flexReqSet=getExcessDaySet(allOffs);
       const travelReqSet=new Set(allOffs.filter(o=>o.travelRangeId).map(o=>o.day));
-      const req=allOffs.filter(o=>!/上課|支援|公假|出勤/.test(o.note||'')&&!/02/.test(o.note||'')&&!/IDS|ids/.test(o.note||'')&&!flexReqSet.has(o.day)).map(o=>o.day);
+      const req=allOffs.filter(o=>!/支援|公假|出勤/.test(o.note||'')&&!/02/.test(o.note||'')&&!/IDS|ids/.test(o.note||'')&&!flexReqSet.has(o.day)).map(o=>o.day);
       const o2Days=new Set(allOffs.filter(o=>/02/.test(o.note||'')).map(o=>o.day));
       const idsDays=new Set(allOffs.filter(o=>/IDS|ids/.test(o.note||'')).map(o=>o.day));
-      const pubOffDays=new Set(allOffs.filter(o=>/上課|支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
+      const pubOffDays=new Set(allOffs.filter(o=>/支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
       // 從特殊規則補入 IDS/O2 天（特殊規則方式設定的）
       specialRules.forEach(r=>{
         if(!r.name||r.name!==s.name||!r.day) return;
@@ -3301,7 +3399,7 @@ function renderSchedTable(y,m,days,sched,all,hmap,pubShifts={},prevStreaks={},pr
         const isIDS=idsDays.has(d);
         const isPubOff=pubOffDays.has(d);
         const displayV=isIDS?'IDS':isO2?'O2':isPubOff?'O2':(v||'OFF');
-        const isMidlineCol=HOLIDAY_MIDLINE[m]&&(d+1)===HOLIDAY_MIDLINE[m];
+        const isMidlineCol=holidayMidline(y,m)&&(d+1)===holidayMidline(y,m);
         const tdBorder=isMidlineCol?'box-shadow:inset -3px 0 0 #ef4444;':'';
         const isLocked=getLockedValue(schedState.lockedCells,s.name,d)!==undefined;
         const baseTitle=hinfo?.name||'';
@@ -3338,7 +3436,7 @@ function renderSchedTable(y,m,days,sched,all,hmap,pubShifts={},prevStreaks={},pr
     if(!STAFF.filter(s=>s.shift===sh).length) return;
     const mn=MIN_STAFF[sh], cr=document.createElement('tr'); cr.className='cov-row';
     let html=`<td class="col-name">${sh}班每日人數</td><td class="col-prev"></td>`;
-    for(let d=0;d<days;d++){const cnt=cov[sh][d];const isLow=cnt<mn;const isMid=HOLIDAY_MIDLINE[m]&&(d+1)===HOLIDAY_MIDLINE[m];html+=`<td style="${isMid?'box-shadow:inset -3px 0 0 #ef4444':''}"><span class="cov-num ${isLow?'cov-low':'cov-ok'} cov-cell-${sh}${isLow?' cov-clickable':''}" ${isLow?`onclick="openStaffSuggest('${sh}',${d})" title="點擊查看可補班人員"`:''}>${cnt}</span></td>`;}
+    for(let d=0;d<days;d++){const cnt=cov[sh][d];const isLow=cnt<mn;const isMid=holidayMidline(y,m)&&(d+1)===holidayMidline(y,m);html+=`<td style="${isMid?'box-shadow:inset -3px 0 0 #ef4444':''}"><span class="cov-num ${isLow?'cov-low':'cov-ok'} cov-cell-${sh}${isLow?' cov-clickable':''}" ${isLow?`onclick="openStaffSuggest('${sh}',${d})" title="點擊查看可補班人員"`:''}>${cnt}</span></td>`;}
     html+=`<td class="col-st">—</td><td class="col-st">—</td>`;
     cr.innerHTML=html; tb.appendChild(cr);
   });
@@ -3598,7 +3696,7 @@ window.exportScheduleExcel = async function(){
   }
 
   // 假日中線欄位（0-indexed）
-  const midlineDay=HOLIDAY_MIDLINE[m]; // 1-indexed
+  const midlineDay=holidayMidline(y,m); // 1-indexed
   const midlineCol=midlineDay?midlineDay-1:null; // 0-indexed
 
   // 顏色：對齊使用者提供的範例 Excel 配色
@@ -3745,7 +3843,7 @@ window.exportScheduleExcel = async function(){
       const allOffs=all[s.name]||[];
       const o2Days=new Set(allOffs.filter(o=>/02/.test(o.note||'')).map(o=>o.day));
       const idsDays=new Set(allOffs.filter(o=>/IDS|ids/.test(o.note||'')).map(o=>o.day));
-      const pubOffDays=new Set(allOffs.filter(o=>/上課|支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
+      const pubOffDays=new Set(allOffs.filter(o=>/支援|公假|出勤/.test(o.note||'')).map(o=>o.day));
       specialRules.forEach(rule=>{
         if(!rule.name||rule.name!==s.name||!rule.day) return;
         const rd=Number(rule.day)-1;
@@ -3976,7 +4074,7 @@ window.exportScheduleExcel = async function(){
       const otherByDay={};
       (all[s.name]||[]).filter(o=>!isRealOff(o)).forEach(o=>{
         const note=String(o.note||'');
-        otherByDay[o.day]=/IDS|ids/.test(note)?'IDS':/02|上課|支援|公假|出勤/.test(note)?'O2':(note.slice(0,2)||'');
+        otherByDay[o.day]=/IDS|ids/.test(note)?'IDS':/02|支援|公假|出勤/.test(note)?'O2':(note.slice(0,2)||'');
       });
 
       const nameCell=lws.getCell(lRow,1);
@@ -4042,7 +4140,7 @@ window.exportScheduleExcel = async function(){
 
   lRow+=2;
   const lLegend=lws.getCell(lRow,1);
-  lLegend.value='圖例：黃色 OFF＝必要預假　橘色 OFF＝彈性預假（排得出來才放）　粉紅＝IDS / O2（上課、支援、公假等）；D/E/N 低於最低人數或 OFF 達每日上限會顯示紅字';
+  lLegend.value='圖例：黃色 OFF＝必要預假　橘色 OFF＝彈性預假（排得出來才放）　粉紅＝IDS / O2（支援、公假等）；D/E/N 低於最低人數或 OFF 達每日上限會顯示紅字';
   lLegend.font=font(9,true,'334155');
   lLegend.alignment=align('left');
   lws.mergeCells(lRow,1,lRow,dIM+3);
